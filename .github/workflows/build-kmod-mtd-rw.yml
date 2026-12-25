@@ -62,15 +62,11 @@ jobs:
 
       - name: Update and pin feeds
         run: |
+          # feeds.buildinfo uses the ^commit syntax supported by scripts/feeds,
+          # which performs a full clone and checks out the exact release commit.
+          cp feeds.buildinfo feeds.conf
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          while read -r kind name url; do
-            rev="${url##*^}"
-            if [ "$rev" != "$url" ] && [ -d "feeds/$name" ]; then
-              echo "Pinning feeds/$name to $rev"
-              git -C "feeds/$name" checkout "$rev"
-            fi
-          done < feeds.buildinfo
 
       - name: Configure and build kmod-mtd-rw
         run: |
