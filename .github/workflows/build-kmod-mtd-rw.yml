@@ -1,0 +1,95 @@
+name: Build kmod-mtd-rw (LEDE ZX279133)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'LEDE release tag to match'
+        required: true
+        default: 'zte-zx279133-2026.12.25-17.1'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler \
+            fastjar file flex g++-multilib gawk gcc-multilib gettext genisoimage \
+            git gperf help2man intltool jq libc6-dev-i386 libelf-dev libfuse-dev \
+            libglib2.0-dev libgmp-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libnsl-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool llvm ninja-build p7zip-full patch pkgconf python3 python3-dev \
+            python3-pyelftools python3-setuptools qemu-utils rsync scons \
+            squashfs-tools subversion swig texinfo uglifyjs unzip wget xmlto xxd \
+            xz-utils zlib1g-dev zstd
+          sudo apt-get clean
+
+      - name: Fetch release buildinfo and toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          base="https://github.com/coolsnowwolf/lede/releases/download/$TAG"
+          curl -fsSL "$base/config.buildinfo" -o config.buildinfo
+          curl -fsSL "$base/feeds.buildinfo" -o feeds.buildinfo
+          asset=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/coolsnowwolf/lede/releases/tags/$TAG" |
+            python3 -c 'import sys,json; print(next(a["name"] for a in json.load(sys.stdin)["assets"] if a["name"].startswith("lede-toolchain-")))')
+          curl -fL "$base/$asset" -o toolchain.tar.zst
+          mkdir -p staging_dir
+          tar --zstd -xf toolchain.tar.zst -C staging_dir
+          find staging_dir -path '*/stamp/.toolchain_compile' -exec touch {} +
+          find staging_dir -path '*/stamp/.tools_compile_*' -exec touch {} +
+          ls -la staging_dir
+
+      - name: Update and pin feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          while read -r kind name url; do
+            rev="${url##*^}"
+            if [ "$rev" != "$url" ] && [ -d "feeds/$name" ]; then
+              echo "Pinning feeds/$name to $rev"
+              git -C "feeds/$name" checkout "$rev"
+            fi
+          done < feeds.buildinfo
+
+      - name: Configure and build kmod-mtd-rw
+        run: |
+          cp config.buildinfo .config
+          echo "CONFIG_PACKAGE_kmod-mtd-rw=y" >> .config
+          make defconfig
+          grep -Fx "CONFIG_PACKAGE_kmod-mtd-rw=y" .config
+          make -j"$(nproc)" target/linux/compile
+          make -j"$(nproc)" package/kernel/mtd-rw/compile V=s
+
+      - name: Collect module
+        run: |
+          mkdir -p out
+          find bin -type f -name 'kmod-mtd-rw_*' -exec cp -v {} out/ \;
+          test -n "$(ls -A out)"
+          ls -lh out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kmod-mtd-rw-lede-zx279133
+          path: out/
+          if-no-files-found: error
